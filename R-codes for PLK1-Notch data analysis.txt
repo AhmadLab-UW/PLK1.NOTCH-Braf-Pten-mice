@@ -1,0 +1,1492 @@
+#Generate volcano plots
+# Install if not already installed
+if (!requireNamespace("ggrepel", quietly = TRUE)) install.packages("ggrepel")
+
+# Load libraries
+library(tidyverse)
+library(ggplot2)
+library(ggrepel)
+library(dplyr)
+
+# Load the CSV file
+df <- read.csv("data_raw/MF_volcano_plot.csv", header = TRUE, stringsAsFactors = FALSE)
+
+# Thresholds
+log2_thresh <- 0.263
+pval_thresh <- 0.05
+
+# Rename columns (your updated names)
+df <- df %>%
+  rename(
+    M25_log2    = Log2FC_M25,
+    O60_log2    = Log2FC_O60,
+    O60M25_log2 = Log2FC_O60M25,
+    
+    M25_p       = p_M25,
+    O60_p       = p_O60,
+    O60M25_p    = p_O60M25
+  )
+
+# Volcano plot function with expanded volcano shape
+make_volcano <- function(df, log2_col, p_col, title_name) {
+  
+  df2 <- df %>%
+    mutate(Significance = case_when(
+      !!sym(p_col) < pval_thresh & !!sym(log2_col) >  log2_thresh ~ "Upregulated:FC1.2",
+      !!sym(p_col) < pval_thresh & !!sym(log2_col) < -log2_thresh ~ "Downregulated:FC-1.2",
+      !!sym(p_col) < pval_thresh & abs(!!sym(log2_col)) <= log2_thresh ~ "Significant",
+      TRUE ~ "Not Significant"
+    ))
+  
+  p <- ggplot(df2, aes(x = !!sym(log2_col), y = -log10(!!sym(p_col)), color = Significance)) +
+    geom_point(size = 2.0, alpha = 0.75) +
+    
+    # NEW: 4‑color scheme
+    scale_color_manual(values = c(
+      "Upregulated:FC1.2"      = "red",
+      "Downregulated:FC-1.2"    = "blue",
+      "Significant" = "darkgreen",
+      "Not Significant"  = "gray60"
+    )) +
+    
+    scale_x_continuous(limits = c(-4.0, 5.0)) +
+    scale_y_continuous(limits = c(0, 5.0)) +
+    
+    labs(
+      title = paste("Volcano Plot:", title_name),
+      x = "Log2 Fold Change",
+      y = "-log10(p-value)"
+    ) +
+    theme_minimal(base_size = 14) +
+    theme(panel.grid.minor = element_blank())
+  
+  print(p)
+}
+
+
+# Generate volcano plots one by one
+make_volcano(df, "M25_log2", "M25_p", "M25")
+make_volcano(df, "O60_log2", "O60_p", "O60")
+make_volcano(df, "O60M25_log2", "O60M25_p", "O60+M25")
+
+
+
+
+#Generation of Venn diagram  illustrating the overlap between all significant proteins among groups and bubble plots for functional annotations and pathway analysis.
+
+library(ggplot2)
+library(dplyr)
+library(readr)
+library(stringr)
+
+#O60M26 GO up
+#----------------------------------------------------------
+# 1. Function: Sentence case but preserve biological acronyms
+#----------------------------------------------------------
+to_sentence_preserve_acronyms <- function(x) {
+  
+  # 1) make everything lowercase
+  x2 <- str_to_lower(x)
+  
+  # 2) capitalize only the first letter of each element
+  x2 <- ifelse(
+    nchar(x2) > 0,
+    paste0(str_to_upper(substr(x2, 1, 1)), substr(x2, 2, nchar(x2))),
+    x2
+  )
+  
+  # 3) restore acronyms
+  acronyms <- c(
+    "GO", "MAPK", "MAP2K", "IGF", "IGFBP", "ECM",
+    "DNA", "RNA", "SOS", "GRB2", "CAS", "CC", "BP", "MF"
+  )
+  
+  for (ac in acronyms) {
+    x2 <- str_replace_all(x2, regex(ac, ignore_case = TRUE), ac)
+  }
+  
+  return(x2)
+}
+
+#----------------------------------------------------------
+# 2. Load CSV
+#----------------------------------------------------------
+df_O60M25_GO_up <- read_csv("data_processed/O60M25_GO_up.csv")
+
+#----------------------------------------------------------
+# 3. Apply sentence case with acronym preservation
+#----------------------------------------------------------
+df_O60M25_GO_up$term_name <- to_sentence_preserve_acronyms(df_O60M25_GO_up$term_name)
+
+# ✅ Wrap long GO term names into multiple lines
+df_O60M25_GO_up$term_name <- str_wrap(df_O60M25_GO_up$term_name, width = 50)
+
+#----------------------------------------------------------
+# 4. Order terms within each GO source
+#----------------------------------------------------------
+df_O60M25_GO_up <- df_O60M25_GO_up %>% 
+  group_by(source) %>% 
+  arrange(term_size, .by_group = TRUE)
+
+df_O60M25_GO_up$term_name <- factor(df_O60M25_GO_up$term_name, levels = unique(df_O60M25_GO_up$term_name))
+
+#----------------------------------------------------------
+# 5. Bubble Plot (Unified Legend)
+#----------------------------------------------------------
+ggplot(df_O60M25_GO_up, aes(x = term_size, y = term_name)) +
+  
+  geom_point(
+    aes(
+      size  = intersection_size,
+      color = negative_log10_of_adjusted_p_value
+    ),
+    alpha = 0.85
+  ) +
+  
+  scale_size_continuous(range = c(4, 14)) +
+  
+  scale_color_gradient(
+    low = "orange2",
+    high = "navy"
+  ) +
+  
+  facet_wrap(~ source, scales = "free_y", ncol = 1) +
+  
+  guides(
+    size  = guide_legend(title = "Intersection Size"),
+    color = guide_colorbar(title = "-log10(adj p-value)")
+  ) +
+  
+  theme_minimal(base_family = "Helvetica") +
+  theme(
+    axis.text.y  = element_text(size = 11, face = "bold"),
+    axis.text.x  = element_text(size = 11),
+    axis.title   = element_text(size = 14, face = "bold"),
+    strip.text   = element_text(size = 13, face = "bold"),
+    legend.title = element_text(size = 12),
+    legend.text  = element_text(size = 10),
+    panel.spacing = unit(1, "lines")
+  ) +
+  
+  labs(
+    x = "Term Size",
+    y = "GO Term",
+    title = "GO Enrichment Bubble Plot (GO:MF, GO:BP, GO:CC)"
+  )
+
+
+#O60M25 GO down
+
+#----------------------------------------------------------
+# 1. Function: Sentence case but preserve biological acronyms
+#----------------------------------------------------------
+to_sentence_preserve_acronyms <- function(x) {
+  
+  # 1) make everything lowercase
+  x2 <- str_to_lower(x)
+  
+  # 2) capitalize only the first letter of each element
+  x2 <- ifelse(
+    nchar(x2) > 0,
+    paste0(str_to_upper(substr(x2, 1, 1)), substr(x2, 2, nchar(x2))),
+    x2
+  )
+  
+  # 3) restore acronyms
+  acronyms <- c(
+    "GO", "MAPK", "MAP2K", "IGF", "IGFBP", "ECM",
+    "DNA", "RNA", "SOS", "GRB2", "CAS", "CC", "BP", "MF"
+  )
+  
+  for (ac in acronyms) {
+    x2 <- str_replace_all(x2, regex(ac, ignore_case = TRUE), ac)
+  }
+  
+  return(x2)
+}
+
+#----------------------------------------------------------
+# 2. Load CSV
+#----------------------------------------------------------
+df_O60M25_GO_down <- read_csv("data_processed/O60M25_GO_down.csv")
+
+#----------------------------------------------------------
+# 3. Apply sentence case with acronym preservation
+#----------------------------------------------------------
+df_O60M25_GO_down$term_name <- to_sentence_preserve_acronyms(df_O60M25_GO_down$term_name)
+
+#----------------------------------------------------------
+# 4. Order terms within each GO source
+#----------------------------------------------------------
+df_O60M25_GO_down <- df_O60M25_GO_down %>% 
+  group_by(source) %>% 
+  arrange(term_size, .by_group = TRUE)
+
+df_O60M25_GO_down$term_name <- factor(df_O60M25_GO_down$term_name, levels = unique(df_O60M25_GO_down$term_name))
+
+#----------------------------------------------------------
+# 5. Bubble Plot (Unified Legend)
+#----------------------------------------------------------
+ggplot(df_O60M25_GO_down, aes(x = term_size, y = term_name)) +
+  
+  geom_point(
+    aes(
+      size  = intersection_size,
+      color = negative_log10_of_adjusted_p_value
+    ),
+    alpha = 0.85
+  ) +
+  
+  scale_size_continuous(range = c(4, 14)) +
+  
+  scale_color_gradient(
+    low = "orange2",
+    high = "navy"
+  ) +
+  
+  facet_wrap(~ source, scales = "free_y", ncol = 1) +
+  
+  guides(
+    size  = guide_legend(title = "Intersection Size"),
+    color = guide_colorbar(title = "-log10(adj p-value)")
+  ) +
+  
+  theme_minimal(base_family = "Helvetica") +
+  theme(
+    axis.text.y  = element_text(size = 11, face = "bold"),
+    axis.text.x  = element_text(size = 11),
+    axis.title   = element_text(size = 14, face = "bold"),
+    strip.text   = element_text(size = 13, face = "bold"),
+    legend.title = element_text(size = 12),
+    legend.text  = element_text(size = 10),
+    panel.spacing = unit(1, "lines")
+  ) +
+  
+  labs(
+    x = "Term Size",
+    y = "GO Term",
+    title = "GO Enrichment Bubble Plot O60M25_GO_down (GO:MF, GO:BP, GO:CC)"
+  )
+
+#M25_GO
+
+#----------------------------------------------------------
+# 1. Function: Sentence case but preserve biological acronyms
+#----------------------------------------------------------
+to_sentence_preserve_acronyms <- function(x) {
+  
+  # 1) make everything lowercase
+  x2 <- str_to_lower(x)
+  
+  # 2) capitalize only the first letter of each element
+  x2 <- ifelse(
+    nchar(x2) > 0,
+    paste0(str_to_upper(substr(x2, 1, 1)), substr(x2, 2, nchar(x2))),
+    x2
+  )
+  
+  # 3) restore acronyms
+  acronyms <- c(
+    "GO", "MAPK", "MAP2K", "IGF", "IGFBP", "ECM",
+    "DNA", "RNA", "SOS", "GRB2", "CAS", "CC", "BP", "MF"
+  )
+  
+  for (ac in acronyms) {
+    x2 <- str_replace_all(x2, regex(ac, ignore_case = TRUE), ac)
+  }
+  
+  return(x2)
+}
+
+#----------------------------------------------------------
+# 2. Load CSV
+#----------------------------------------------------------
+df_M25_GO <- read_csv("data_processed/M25_GO.csv")
+
+#----------------------------------------------------------
+# 3. Apply sentence case with acronym preservation
+#----------------------------------------------------------
+df_M25_GO$term_name <- to_sentence_preserve_acronyms(df_M25_GO$term_name)
+
+#----------------------------------------------------------
+# 4. Order terms within each GO source
+#----------------------------------------------------------
+df_M25_GO <- df_M25_GO %>% 
+  group_by(source) %>% 
+  arrange(term_size, .by_group = TRUE)
+
+df_M25_GO$term_name <- factor(df_M25_GO$term_name, levels = unique(df_M25_GO$term_name))
+
+#----------------------------------------------------------
+# 5. Bubble Plot (Unified Legend)
+#----------------------------------------------------------
+ggplot(df_M25_GO, aes(x = term_size, y = term_name)) +
+  
+  geom_point(
+    aes(
+      size  = intersection_size,
+      color = negative_log10_of_adjusted_p_value
+    ),
+    alpha = 0.85
+  ) +
+  
+  scale_size_continuous(range = c(4, 14)) +
+  
+  scale_color_gradient(
+    low = "orange2",
+    high = "navy"
+  ) +
+  
+  facet_wrap(~ source, scales = "free_y", ncol = 1) +
+  
+  guides(
+    size  = guide_legend(title = "Intersection Size"),
+    color = guide_colorbar(title = "-log10(adj p-value)")
+  ) +
+  
+  theme_minimal(base_family = "Helvetica") +
+  theme(
+    axis.text.y  = element_text(size = 11, face = "bold"),
+    axis.text.x  = element_text(size = 11),
+    axis.title   = element_text(size = 14, face = "bold"),
+    strip.text   = element_text(size = 13, face = "bold"),
+    legend.title = element_text(size = 12),
+    legend.text  = element_text(size = 10),
+    panel.spacing = unit(1, "lines")
+  ) +
+  
+  labs(
+    x = "Term Size",
+    y = "GO Term",
+    title = "GO Enrichment Bubble Plot M25_GO (GO:MF, GO:BP, GO:CC)"
+  )
+
+
+#O60-GO
+
+#----------------------------------------------------------
+# 1. Function: Sentence case but preserve biological acronyms
+#----------------------------------------------------------
+to_sentence_preserve_acronyms <- function(x) {
+  
+  # 1) make everything lowercase
+  x2 <- str_to_lower(x)
+  
+  # 2) capitalize only the first letter of each element
+  x2 <- ifelse(
+    nchar(x2) > 0,
+    paste0(str_to_upper(substr(x2, 1, 1)), substr(x2, 2, nchar(x2))),
+    x2
+  )
+  
+  # 3) restore acronyms
+  acronyms <- c(
+    "GO", "MAPK", "MAP2K", "IGF", "IGFBP", "ECM",
+    "DNA", "RNA", "SOS", "GRB2", "CAS", "CC", "BP", "MF"
+  )
+  
+  for (ac in acronyms) {
+    x2 <- str_replace_all(x2, regex(ac, ignore_case = TRUE), ac)
+  }
+  
+  return(x2)
+}
+
+#----------------------------------------------------------
+# 2. Load CSV
+#----------------------------------------------------------
+df_O60_GO <- read_csv("data_processed/O60_GO.csv")
+
+#----------------------------------------------------------
+# 3. Apply sentence case with acronym preservation
+#----------------------------------------------------------
+df_O60_GO$term_name <- to_sentence_preserve_acronyms(df_O60_GO$term_name)
+
+#----------------------------------------------------------
+# 4. Order terms within each GO source
+#----------------------------------------------------------
+df_O60_GO <- df_O60_GO %>% 
+  group_by(source) %>% 
+  arrange(term_size, .by_group = TRUE)
+
+df_O60_GO$term_name <- factor(df_O60_GO$term_name, levels = unique(df_O60_GO$term_name))
+
+#----------------------------------------------------------
+# 5. Bubble Plot (Unified Legend)
+#----------------------------------------------------------
+ggplot(df_O60_GO, aes(x = term_size, y = term_name)) +
+  
+  geom_point(
+    aes(
+      size  = intersection_size,
+      color = negative_log10_of_adjusted_p_value
+    ),
+    alpha = 0.85
+  ) +
+  
+  scale_size_continuous(range = c(4, 14)) +
+  
+  scale_color_gradient(
+    low = "orange2",
+    high = "navy"
+  ) +
+  
+  facet_wrap(~ source, scales = "free_y", ncol = 1) +
+  
+  guides(
+    size  = guide_legend(title = "Intersection Size"),
+    color = guide_colorbar(title = "-log10(adj p-value)")
+  ) +
+  
+  theme_minimal(base_family = "Helvetica") +
+  theme(
+    axis.text.y  = element_text(size = 11, face = "bold"),
+    axis.text.x  = element_text(size = 11),
+    axis.title   = element_text(size = 14, face = "bold"),
+    strip.text   = element_text(size = 13, face = "bold"),
+    legend.title = element_text(size = 12),
+    legend.text  = element_text(size = 10),
+    panel.spacing = unit(1, "lines")
+  ) +
+  
+  labs(
+    x = "Term Size",
+    y = "GO Term",
+    title = "GO Enrichment Bubble Plot O60_GO (GO:MF, GO:BP, GO:CC)"
+  )
+
+
+
+
+#pathway O60M25 up
+
+# ==========================================================
+# 1. Function: Sentence case but preserve biological acronyms
+# ==========================================================
+to_sentence_preserve_acronyms <- function(x) {
+  
+  # 1) make everything lowercase
+  x2 <- str_to_lower(x)
+  
+  # 2) capitalize only the first letter of each element
+  x2 <- ifelse(
+    nchar(x2) > 0,
+    paste0(str_to_upper(substr(x2, 1, 1)), substr(x2, 2, nchar(x2))),
+    x2
+  )
+  
+  # 3) restore acronyms
+  acronyms <- c(
+    "GO", "MAPK", "MAP2K", "IGF", "IGFBP", "ECM",
+    "DNA", "RNA", "SOS", "GRB2", "CAS", "CC", "BP", "MF"
+  )
+  
+  for (ac in acronyms) {
+    x2 <- str_replace_all(x2, regex(ac, ignore_case = TRUE), ac)
+  }
+  
+  return(x2)
+}
+
+# ==========================================================
+# 2. O60M25 PATHWAY UP
+# ==========================================================
+df_O60M25_pathway_up <- read_csv("data_processed/O60M25_pathway_up.csv")
+
+# Sentence case + acronym preservation
+df_O60M25_pathway_up$term_name <- to_sentence_preserve_acronyms(df_O60M25_pathway_up$term_name)
+
+# Wrap long names into multiple lines
+df_O60M25_pathway_up$term_name <- str_wrap(df_O60M25_pathway_up$term_name, width = 50)
+
+# Order terms within each source
+df_O60M25_pathway_up <- df_O60M25_pathway_up %>% 
+  group_by(source) %>% 
+  arrange(term_size, .by_group = TRUE)
+
+df_O60M25_pathway_up$term_name <- factor(df_O60M25_pathway_up$term_name,
+                                         levels = unique(df_O60M25_pathway_up$term_name))
+
+# Bubble plot
+ggplot(df_O60M25_pathway_up, aes(x = term_size, y = term_name)) +
+  geom_point(
+    aes(
+      size  = intersection_size,
+      color = negative_log10_of_adjusted_p_value
+    ),
+    alpha = 0.85
+  ) +
+  scale_size_continuous(range = c(4, 14)) +
+  scale_color_gradient(low = "orange2", high = "navy") +
+  facet_wrap(~ source, scales = "free_y", ncol = 1) +
+  guides(
+    size  = guide_legend(title = "Intersection Size"),
+    color = guide_colorbar(title = "-log10(adj p-value)")
+  ) +
+  theme_minimal(base_family = "Helvetica") +
+  theme(
+    axis.text.y  = element_text(size = 11, face = "bold"),
+    axis.text.x  = element_text(size = 11),
+    axis.title   = element_text(size = 14, face = "bold"),
+    strip.text   = element_text(size = 13, face = "bold"),
+    legend.title = element_text(size = 12),
+    legend.text  = element_text(size = 10),
+    panel.spacing = unit(1, "lines")
+  ) +
+  labs(
+    x = "Term Size",
+    y = "Pathways",
+    title = "Pathways Enrichment Bubble Plot up (KEGG, Reactome)"
+  )
+
+
+#pathway O60M25 down
+
+# ==========================================================
+# 1. Function: Sentence case but preserve biological acronyms
+# ==========================================================
+to_sentence_preserve_acronyms <- function(x) {
+  
+  # 1) make everything lowercase
+  x2 <- str_to_lower(x)
+  
+  # 2) capitalize only the first letter of each element
+  x2 <- ifelse(
+    nchar(x2) > 0,
+    paste0(str_to_upper(substr(x2, 1, 1)), substr(x2, 2, nchar(x2))),
+    x2
+  )
+  
+  # 3) restore acronyms
+  acronyms <- c(
+    "GO", "MAPK", "MAP2K", "IGF", "IGFBP", "ECM",
+    "DNA", "RNA", "SOS", "GRB2", "CAS", "CC", "BP", "MF"
+  )
+  
+  for (ac in acronyms) {
+    x2 <- str_replace_all(x2, regex(ac, ignore_case = TRUE), ac)
+  }
+  
+  return(x2)
+}
+
+# ==========================================================
+# 3. O60M25 PATHWAY DOWN
+# ==========================================================
+df_O60M25_pathway_down <- read_csv("data_processed/O60M25_pathway_down.csv")
+
+# Sentence case + acronym preservation
+df_O60M25_pathway_down$term_name <- to_sentence_preserve_acronyms(df_O60M25_pathway_down$term_name)
+
+# Wrap long names into multiple lines
+df_O60M25_pathway_down$term_name <- str_wrap(df_O60M25_pathway_down$term_name, width = 50)
+
+# Order terms within each source
+df_O60M25_pathway_down <- df_O60M25_pathway_down %>% 
+  group_by(source) %>% 
+  arrange(term_size, .by_group = TRUE)
+
+df_O60M25_pathway_down$term_name <- factor(df_O60M25_pathway_down$term_name,
+                                           levels = unique(df_O60M25_pathway_down$term_name))
+
+# Bubble plot
+ggplot(df_O60M25_pathway_down, aes(x = term_size, y = term_name)) +
+  geom_point(
+    aes(
+      size  = intersection_size,
+      color = negative_log10_of_adjusted_p_value
+    ),
+    alpha = 0.85
+  ) +
+  scale_size_continuous(range = c(4, 14)) +
+  scale_color_gradient(low = "orange2", high = "navy") +
+  facet_wrap(~ source, scales = "free_y", ncol = 1) +
+  guides(
+    size  = guide_legend(title = "Intersection Size"),
+    color = guide_colorbar(title = "-log10(adj p-value)")
+  ) +
+  theme_minimal(base_family = "Helvetica") +
+  theme(
+    axis.text.y  = element_text(size = 11, face = "bold"),
+    axis.text.x  = element_text(size = 11),
+    axis.title   = element_text(size = 14, face = "bold"),
+    strip.text   = element_text(size = 13, face = "bold"),
+    legend.title = element_text(size = 12),
+    legend.text  = element_text(size = 10),
+    panel.spacing = unit(1, "lines")
+  ) +
+  labs(
+    x = "Term Size",
+    y = "Pathways",
+    title = "Pathways Enrichment Bubble Plot down (KEGG, Reactome)"
+  )
+
+
+
+#Hallmark and Gene Ontology Biological Processes (GOBP) regulation of cell proliferation gene sets from the Gene Set Enrichment Analysis (GSEA) database were downloaded and compared with proteins exhibiting fold-change ≥ |1.2| in our dataset to identify potential cancer related markers.
+# comparison of proteomics data with Hallmark gene sets.
+
+# Load required libraries
+library(readr)
+library(dplyr)
+library(clusterProfiler)
+library(org.Mm.eg.db)  # Use org.Hs.eg.db for human
+library(tidyverse)
+library(UniprotR)
+library(pheatmap)
+
+# Load the CSV file
+read.csv("data_raw/MF_M25_significant.csv")
+read.csv("data_raw/MF_O60_significant.csv")
+read.csv("data_raw/MF_O60M25_significant.csv")
+
+# Assign the dataset to an object named FemaleTumors
+MF_M25 <- read.csv("data_raw/MF_M25_significant.csv")
+MF_O60 <- read.csv("data_raw/MF_O60_significant.csv")
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv")
+
+
+# Read the data
+read_csv("data_raw/MF_O60M25_significant.csv")
+
+# Ensure FoldChange_O60M25 is numeric
+MF_O60M25 <- MF_O60M25 %>%
+  mutate(FoldChange_O60M25 = as.numeric(FoldChange_O60M25))
+
+# Select top 10 positive and top 10 negative FoldChange_O60M25
+top_pos1 <- MF_O60M25 %>%
+  filter(FoldChange_O60M25 > 0) %>%
+  arrange(desc(FoldChange_O60M25)) %>%
+  head(10)
+
+top_neg1 <- MF_O60M25 %>%
+  filter(FoldChange_O60M25 < 0) %>%
+  arrange(FoldChange_O60M25) %>%
+  head(10)
+# the files top_neg, top_pos, top 20 are same as the top_neg1, top_pos1 and top202 except 
+
+#save the files
+write_csv(top_neg1, "data_processed/top_neg1.csv")
+write_csv(top_pos1, "data_processed/top_pos1.csv")
+
+
+# Combine both sets  #to202 is top 20 proteins, added another 2 to differentiate it from above code
+top202 <- bind_rows(top_pos1, top_neg1)
+
+write_csv(top202, "data_processed/top20.csv")
+
+
+# Prepare matrix for heatmap
+heatmap_matrix <- top202 %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25) %>%
+  column_to_rownames("GENE_SYMBOLS") %>%
+  as.matrix()
+
+# Reorder columns explicitly
+heatmap_matrix <- heatmap_matrix[, c("O60M25", "O60", "M25")]
+
+# Plot heatmap 
+pheatmap(heatmap_matrix,
+        color = colorRampPalette(c("blue", "white", "red"))(100),
+        main = "Top 10 Upregulated & Downregulated Proteins (O60M25)",
+        cluster_rows = TRUE,
+        cluster_cols = FALSE,
+        fontsize_row = 12,
+        fontsize_col = 12,
+        fontface_row = "bold",  # Make row and column names bold
+        fontface_col = "bold",  # Make row and column names bold
+        cellwidth = 25,  # Adjust this value to make columns narrower
+        cellheight = 15)    # Taller rows
+
+
+
+
+# Top 5 proteins per group
+top5_O60 <- MF_O60 %>% arrange(desc(FoldChange_O60)) %>% slice_head(n = 5)
+top5_M25 <- MF_M25 %>% arrange(desc(FoldChange_M25)) %>% slice_head(n = 5)
+top5_O60M25 <- MF_O60M25 %>% arrange(desc(FoldChange_O60M25)) %>% slice_head(n = 5)
+
+
+# Using slice_head() from dplyr
+top5_neg_O60 <- MF_O60 %>% arrange(FoldChange_O60) %>% slice_head(n = 5)
+top5_neg_M25 <- MF_M25 %>% arrange(FoldChange_M25) %>% slice_head(n = 5)
+top5_neg_O60M25 <- MF_O60M25 %>% arrange(FoldChange_O60M25) %>% slice_head(n = 5)
+
+
+library(dplyr)
+library(ggplot2)
+
+# Combine top 5 upregulated and downregulated proteins for each group
+top_O60_merged <- bind_rows(
+  top5_O60 %>% mutate(Direction = "Upregulated"),
+  top5_neg_O60 %>% mutate(Direction = "Downregulated")
+)
+
+top_M25_merged <- bind_rows(
+  top5_M25 %>% mutate(Direction = "Upregulated"),
+  top5_neg_M25 %>% mutate(Direction = "Downregulated")
+)
+
+top_O60M25_merged <- bind_rows(
+  top5_O60M25 %>% mutate(Direction = "Upregulated"),
+  top5_neg_O60M25 %>% mutate(Direction = "Downregulated")
+)
+
+write_csv(top_M25_merged, "data_processed/top_M25_merged.csv")
+write_csv(top_O60_merged, "data_processed/top_O60_merged.csv")
+write_csv(top_O60M25_merged, "data_processed/top_O60M25_merged.csv")
+
+# Plot function for O60M25
+p <- ggplot(top_O60M25_merged, aes(x = reorder(GENE_SYMBOLS, FoldChange_O60M25), 
+                            y = FoldChange_O60M25, 
+                            fill = Direction)) +
+  geom_bar(stat = "identity", width = 0.7) +
+  coord_flip() +
+  labs(title = "Top 5 Upregulated and Downregulated Proteins in O60M25",
+       x = " GENE_SYMBOLS",
+       y = "Fold Change") +
+  scale_fill_manual(values = c("Upregulated" = "steelblue", "Downregulated" = "tomato")) +
+  theme_minimal(base_size = 14) +
+  theme(legend.title = element_blank(),
+        plot.title = element_text(hjust = 0.5),
+        fontface_row = "bold",  # Make row and column names bold
+        fontface_col = "bold",  # Make row and column names bold
+        axis.text.x = element_text(size = 14),  # Font size for x-axis labels
+        axis.text.y = element_text(size = 14)   # Font size for y-axis labels
+  )
+
+# Print the plot
+print(p)
+
+
+# Plot function for O60
+p <- ggplot(top_O60_merged, aes(x = reorder(GENE_SYMBOLS, FoldChange_O60), 
+                         y = FoldChange_O60, 
+                         fill = Direction)) +
+  geom_bar(stat = "identity", width = 0.7) +
+  coord_flip() +
+  labs(title = "Top 5 Upregulated and Downregulated Proteins in O60",
+       x = "GENE_SYMBOLS",
+       y = "Fold Change") +
+  scale_fill_manual(values = c("Upregulated" = "steelblue", "Downregulated" = "tomato")) +
+  theme_minimal(base_size = 14) +
+  theme(legend.title = element_blank(),
+        plot.title = element_text(hjust = 0.5),
+        fontface_row = "bold",  # Make row and column names bold
+        fontface_col = "bold",  # Make row and column names bold
+        axis.text.x = element_text(size = 14),  # Font size for x-axis labels
+        axis.text.y = element_text(size = 14)   # Font size for y-axis labels
+  )
+
+
+# Print the plot
+print(p)
+
+
+# Plot function for M25
+p <- ggplot(top_M25_merged, aes(x = reorder(GENE_SYMBOLS, FoldChange_M25), 
+                         y = FoldChange_M25, 
+                         fill = Direction)) +
+  geom_bar(stat = "identity", width = 0.7) +
+  coord_flip() +
+  labs(title = "Top 5 Upregulated and Downregulated Proteins in M25",
+       x = "GENE_SYMBOLS",
+       y = "Fold Change") +
+  scale_fill_manual(values = c("Upregulated" = "steelblue", "Downregulated" = "tomato")) +
+  theme_minimal(base_size = 14) +
+  theme(legend.title = element_blank(),
+        plot.title = element_text(hjust = 0.5),
+        fontface_row = "bold",  # Make row and column names bold
+        fontface_col = "bold",  # Make row and column names bold
+        axis.text.x = element_text(size = 14),  # Font size for x-axis labels
+        axis.text.y = element_text(size = 14)   # Font size for y-axis labels
+  )
+
+
+# Print the plot
+print(p)
+
+
+install.packages("VennDiagram")
+library(VennDiagram)
+
+read.csv("data_raw/MF_M25_significant.csv")
+read.csv("data_raw/MF_O60_significant.csv")
+read.csv("data_raw/MF_O60M25_significant.csv")
+
+O60 <- unique(MF_O60$GENE_SYMBOLS)
+M25 <- unique(MF_M25$GENE_SYMBOLS)
+O60M25 <- unique(MF_O60M25$GENE_SYMBOLS)
+
+grid.newpage()   #clear the plotting area
+
+venn.plot <- venn.diagram(
+  x = list(
+    O60 = O60,
+    M25 = M25,
+    O60M25 = O60M25
+  ),
+  category.names = c("O60", "M25", "O60M25"),
+  filename = NULL,
+  output = TRUE,
+  fill = c("blueviolet", "aquamarine4", "gold"),
+  alpha = 0.5,
+  lwd = 0,  # this removes the circle outlines
+  cex = 2.5,    # number inside the diagram-increase it to increase the font size
+  cat.cex = 1.2,
+  cat.col = c("blueviolet", "aquamarine4", "gold")  # This ensures it plots to the RStudio viewer
+)
+
+grid::grid.draw(venn.plot)
+
+
+
+
+if (!requireNamespace("BiocManager", quietly = TRUE))
+  install.packages("BiocManager")
+
+BiocManager::install(c("clusterProfiler", "org.Mm.eg.db", "DOSE", "enrichplot"))
+
+library(clusterProfiler)
+library(org.Mm.eg.db)  # Mouse genome
+library(DOSE)
+library(enrichplot)
+library(readr)
+library(dplyr)
+library(clusterProfiler)
+library(org.Mm.eg.db)  # Use org.Hs.eg.db for human
+library(tidyverse)
+
+# Load required libraries
+library(tidyverse)
+library(pheatmap)
+library(readr)
+library(dplyr)
+
+
+
+
+#compared the current gene list with hallmarks Human MSigDB ##Broad insititute UC SanDiego##
+#ANGIOGENESIS
+# Step 1: Read both files
+Hallmar_angiogenesis <- read.csv("data_raw/Hallmarks_angiogenesis.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmar_angiogenesis$GENE_SYMBOLS <- toupper(Hallmar_angiogenesis$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_angiogenesis <- intersect(Hallmar_angiogenesis$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_angiogenesis <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_angiogenesis) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+  
+#Step 5 heat map matrix
+
+heatmap_df_angiogenesis <- common_fc_angiogenesis %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+         M25 = FoldChange_M25,
+         O60M25 = FoldChange_O60M25)
+  
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_angiogenesis) <- heatmap_df_angiogenesis$GENE_SYMBOLS
+heatmap_df_angiogenesis <- heatmap_df_angiogenesis[, c("O60", "M25", "O60M25")]
+heatmap_matrix_angiogenesis <- as.matrix(heatmap_df_angiogenesis)
+
+# Step 7: Generate heatmap
+pheatmap(heatmap_matrix_angiogenesis,
+         scale = "none",
+         clustering_distance_rows = "euclidean",
+         clustering_distance_cols = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common Angiogenesis Genes",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+
+
+
+#Senescence
+# Step 1: Read both files
+Hallmarks_senescence <- read.csv("data_raw/Hallmarks_senescence.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_senescence$GENE_SYMBOLS <- toupper(Hallmarks_senescence$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_senescence <- intersect(Hallmarks_senescence$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+# no common genes were found
+
+# Step 4: Subset fold change data for common genes
+common_fc_senescence <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_senescence) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+# no common genes found
+
+#APOPTOSIS
+# Step 1: Read both files
+Hallmarks_apoptosis <- read.csv("data_raw/Hallmarks_apoptosis.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_apoptosis$GENE_SYMBOLS <- toupper(Hallmarks_apoptosis$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_apoptosis <- intersect(Hallmarks_apoptosis$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_apoptosis <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_apoptosis) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+#Step 5 heat map matrix
+
+heatmap_df_apoptosis <- common_fc_apoptosis %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25)
+
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_apoptosis) <- heatmap_df_apoptosis$GENE_SYMBOLS
+heatmap_df_apoptosis <- heatmap_df_apoptosis[, c("O60", "M25", "O60M25")]
+heatmap_matrix_apoptosis <- as.matrix(heatmap_df_apoptosis)
+
+# Step 7: Generate heatmap
+pheatmap(heatmap_matrix_apoptosis,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common Apoptosis Genes",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+
+
+#EMT
+# Step 1: Read both files
+Hallmarks_EMT <- read.csv("data_raw/Hallmarks_EMT.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_EMT$GENE_SYMBOLS <- toupper(Hallmarks_EMT$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_EMT <- intersect(Hallmarks_EMT$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_EMT <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_EMT) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+#Step 5 heat map matrix
+
+heatmap_df_EMT <- common_fc_EMT %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25)
+
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_EMT) <- heatmap_df_EMT$GENE_SYMBOLS
+heatmap_df_EMT <- heatmap_df_EMT[, c("O60", "M25", "O60M25")]
+heatmap_matrix_EMT <- as.matrix(heatmap_df_EMT)
+
+# Step 7: Generate heatmap
+pheatmap(heatmap_matrix_EMT,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common EMT Genes",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+
+
+
+#Hallmarks_G2M_checkpoint
+# Step 1: Read both files
+Hallmarks_G2M_checkpoint <- read.csv("data_raw/Hallmarks_G2M_checkpoint.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_G2M_checkpoint$GENE_SYMBOLS <- toupper(Hallmarks_G2M_checkpoint$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_G2M <- intersect(Hallmarks_G2M_checkpoint$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_G2M <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_G2M) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+#Step 5 heat map matrix
+
+heatmap_df_G2M <- common_fc_G2M %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25)
+
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_G2M) <- heatmap_df_G2M$GENE_SYMBOLS
+heatmap_df_G2M <- heatmap_df_G2M[, c("O60", "M25", "O60M25")]
+heatmap_matrix_G2M <- as.matrix(heatmap_df_G2M)
+
+# Step 7: Generate heatmap
+pheatmap(heatmap_matrix_G2M,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common G2M Checkpoint Proteins",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+
+
+
+#inflammatory response
+# Step 1: Read both files
+Hallmarks_inflammatory_response <- read.csv("data_raw/Hallmarks_inflammatory_response.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_inflammatory_response$GENE_SYMBOLS <- toupper(Hallmarks_inflammatory_response$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_inflammation <- intersect(Hallmarks_inflammatory_response$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_inflammation <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_inflammation) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+#Step 5 heat map matrix
+
+heatmap_df_inflammation <- common_fc_inflammation %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25)
+
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_inflammation) <- heatmap_df_inflammation$GENE_SYMBOLS
+heatmap_df_inflammation <- heatmap_df_inflammation[, c("O60", "M25", "O60M25")]
+heatmap_matrix_inflammation <- as.matrix(heatmap_df_inflammation)
+
+# Step 7: Generate heatmap
+pheatmap(heatmap_matrix_inflammation,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common inflammatory response Proteins",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+
+#ECM
+# Step 1: Read both files
+ECM_mouse<- read.csv("data_raw/ECM_mouse.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+ECM_mouse$GENE_SYMBOLS <- toupper(ECM_mouse$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_ECM <- intersect(ECM_mouse$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_ECM <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_ECM) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+#Step 5 heat map matrix
+
+heatmap_df_ECM <- common_fc_ECM %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25)
+
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_ECM) <- heatmap_df_ECM$GENE_SYMBOLS
+heatmap_df_ECM <- heatmap_df_ECM[, c("O60", "M25", "O60M25")]
+heatmap_matrix_ECM <- as.matrix(heatmap_df_ECM)
+
+# Step 7: Generate heatmap
+pheatmap(heatmap_matrix_ECM,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common ECM Proteins",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+#Fatty acid metabolism
+# Step 1: Read both files
+Hallmarks_fatty_acid_metabolism<- read.csv("data_raw/Hallmarks_fatty_acid_metabolism.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_fatty_acid_metabolism$GENE_SYMBOLS <- toupper(Hallmarks_fatty_acid_metabolism$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_FA_metabolism <- intersect(Hallmarks_fatty_acid_metabolism$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_FA_metabolism <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_FA_metabolism) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+#Step 5 heat map matrix
+
+heatmap_df_FA_metabolism <- common_fc_FA_metabolism %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25)
+
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_FA_metabolism) <- heatmap_df_FA_metabolism$GENE_SYMBOLS
+heatmap_df_FA_metabolism <- heatmap_df_FA_metabolism[, c("O60", "M25", "O60M25")]
+heatmap_matrix_FA_metabolism <- as.matrix(heatmap_df_FA_metabolism)
+
+# Step 7: split the matrix into two halves
+n <- nrow(heatmap_matrix_FA_metabolism)
+half <- ceiling(n / 2)
+
+heatmap_matrix_FA_metabolism_1 <- heatmap_matrix_FA_metabolism[1:half, ]
+heatmap_matrix_FA_metabolism_2 <- heatmap_matrix_FA_metabolism[(half + 1):n, ]
+
+#Generate heatmap panel 1
+pheatmap(heatmap_matrix_FA_metabolism_1,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common Fatty acid metabolism Proteins1",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+#panel 2
+pheatmap(heatmap_matrix_FA_metabolism_2,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common Fatty acid metabolism Proteins2",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+
+#Glycolysis-metabolism
+# Step 1: Read both files
+Hallmarks_glycolysis<- read.csv("data_raw/Hallmarks_glycolysis.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_glycolysis$GENE_SYMBOLS <- toupper(Hallmarks_glycolysis$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_glycolysis <- intersect(Hallmarks_glycolysis$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_glycolysis <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_glycolysis) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+#Step 5 heat map matrix
+
+heatmap_df_glycolysis <- common_fc_glycolysis %>%
+  dplyr::select(GENE_SYMBOLS, FoldChange_O60, FoldChange_M25, FoldChange_O60M25) %>%
+  dplyr::rename(O60 = FoldChange_O60,
+                M25 = FoldChange_M25,
+                O60M25 = FoldChange_O60M25)
+
+# Step 6: set rownamens and convert to matrix
+rownames(heatmap_df_glycolysis) <- heatmap_df_glycolysis$GENE_SYMBOLS
+heatmap_df_glycolysis <- heatmap_df_glycolysis[, c("O60", "M25", "O60M25")]
+heatmap_matrix_glycolysis <- as.matrix(heatmap_df_glycolysis)
+
+# Step 7: split the matrix into two halves
+n <- nrow(heatmap_matrix_glycolysis)
+half <- ceiling(n / 2)
+
+heatmap_matrix_glycolysis_1 <- heatmap_matrix_glycolysis[1:half, ]
+heatmap_matrix_glycolysis_2 <- heatmap_matrix_glycolysis[(half + 1):n, ]
+
+#Generate heatmap panel 1
+pheatmap(heatmap_matrix_glycolysis_1,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common Glycolysis Proteins1",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+#panel 2
+pheatmap(heatmap_matrix_glycolysis_2,
+         scale = "none",
+         clustering_cols = "FALSE",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         main = "Heatmap of Common Glycolysis  Proteins2",
+         fontsize_row = 12,
+         fontsize_col = 12,
+         fontface_row = "bold",  # Make row and column names bold
+         fontface_col = "bold",  # Make row and column names bold
+         cellwidth = 25,  # Adjust this value to make columns narrower
+         cellheight = 15)    # Taller rows
+
+
+#PI3K/AKT pathway
+# Step 1: Read both files
+Hallmarks_PI3K_Akt <- read.csv("data_raw/Hallmarks_PI3K_Akt.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_PI3K_Akt$GENE_SYMBOLS <- toupper(Hallmarks_PI3K_Akt$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_PI3K_Akt <- intersect(Hallmarks_PI3K_Akt$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_PI3K_Akt <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_PI3K_Akt) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+# no common genes found
+
+#Hallmarks_TGFB_signal
+# Step 1: Read both files
+Hallmarks_TGFB_signal <- read.csv("data_raw/Hallmarks_TGFB_signal.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_TGFB_signal$GENE_SYMBOLS <- toupper(Hallmarks_TGFB_signal$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_TGFB <- intersect(Hallmarks_TGFB_signal$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_TGFB <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_TGFB) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+# no common genes found
+
+#NOTCH_signaling
+# Step 1: Read both files
+NOTCH_signaling <- read.csv("data_raw/NOTCH_signaling.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+NOTCH_signaling$GENE_SYMBOLS <- toupper(NOTCH_signaling$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_NOTCH <- intersect(NOTCH_signaling$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_NOTCH <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_NOTCH) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+# no common found
+
+#PLK1_activity_G2M_transition
+# Step 1: Read both files
+PLK1_activity_G2M_transition <- read.csv("data_raw/PLK1_activity_G2M_transition.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+PLK1_activity_G2M_transition$GENE_SYMBOLS <- toupper(PLK1_activity_G2M_transition$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_PLK1 <- intersect(PLK1_activity_G2M_transition$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_PLK1 <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_PLK1) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+# no common genes found
+
+
+#Hallmarks_WNT_signal
+# Step 1: Read both files
+Hallmarks_WNT_signal <- read.csv("data_raw/Hallmarks_WNT_signal.csv", header = TRUE)
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+
+# Step 2: Standardize gene names for matching
+Hallmarks_WNT_signal$GENE_SYMBOLS <- toupper(Hallmarks_WNT_signal$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_WNT <- intersect(Hallmarks_WNT_signal$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_WNT <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_WNT) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+
+# no common genes found
+
+#compared all significant list with 1.2 fold have ing both significant and non significant.
+# Step 1: Read both files
+
+MF_O60M25 <- read.csv("data_raw/MF_O60M25_significant.csv", header = TRUE)
+filterred_data_previous <- read.csv("data_raw/filtered_O60M25_vs_M25_O60_1.2.csv", header = TRUE)
+
+
+# Step 2: Standardize gene names for matching
+filterred_data_previous$GENE_SYMBOLS <- toupper(filterred_data_previous$GENE_SYMBOLS)
+MF_O60M25$GENE_SYMBOLS <- toupper(MF_O60M25$GENE_SYMBOLS)
+
+# Step 3: Find common genes
+common_genes_previous <- intersect(filterred_data_previous$GENE_SYMBOLS, MF_O60M25$GENE_SYMBOLS)
+
+# Step 4: Subset fold change data for common genes
+common_fc_previous <- MF_O60M25 %>%
+  filter(GENE_SYMBOLS %in% common_genes_previous) %>%
+  distinct(GENE_SYMBOLS, .keep_all = TRUE)  # remove duplicates
+
+
+# Load datasets
+MF_M25 <- read.csv("data_raw/MF_M25_significant.csv")
+MF_O60 <- read.csv("data_raw/MF_O60_significant.csv")
+MF_O60M25_2 <- read.csv("data_raw/MF_O60M25_significant2.csv")
+
+# Step 1: Extract gene symbols from each dataset
+genes_M25 <- unique(MF_M25$GENE_SYMBOLS)
+genes_O60 <- unique(MF_O60$GENE_SYMBOLS)
+genes_O60M25_2 <- unique(MF_O60M25_2$GENE_SYMBOLS)
+
+# Step 2: Find genes unique to MF_O60M25 (not in M25 or O60)
+unique_O60M25 <- setdiff(genes_O60M25_2, union(genes_M25, genes_O60))
+
+# Step 3: Create a dataframe of unique genes with fold change values
+unique_genes_df <- MF_O60M25_2[MF_O60M25_2$GENE_SYMBOLS %in% unique_O60M25, ]
+
+# Step 4: Save the unique genes list
+write.csv(unique_genes_df, "data_processed/UniqueGenes_MF_O60M25.csv", row.names = FALSE)
+
+# Step 5: Apply 1.5 fold cutoff (absolute fold change >= 1.5)
+filtered_genes_df <- unique_genes_df[abs(unique_genes_df$FoldChange_O60M25) >= 1.5, ]
+
+# Step 6: Save the filtered list
+write.csv(filtered_genes_df, "data_processed/UniqueGenes_MF_O60M25_FC1.5.csv", row.names = FALSE)
+
+
+# Save common_fc_angiogenesis as a CSV file
+write.csv(common_fc_angiogenesis,
+          file = "data_processed/common_fc_angiogenesis.csv",
+          row.names = FALSE)
+
+write.csv(common_fc_ECM,
+          file = "data_processed/common_fc_ECM.csv",
+          row.names = FALSE)
+
+write.csv(common_fc_EMT,
+          file = "data_processed/common_fc_EMT.csv",
+          row.names = FALSE)
+
+write.csv(common_fc_FA_metabolism,
+          file = "data_processed/common_fc_FA_metabolism.csv",
+          row.names = FALSE)
+
+write.csv(common_fc_G2M,
+          file = "data_processed/common_fc_G2M.csv",
+          row.names = FALSE)
+
+write.csv(common_fc_mitotic_spindle,
+          file = "data_processed/common_fc_mitotic_spindle,.csv",
+          row.names = FALSE)
+
+write.csv(common_fc_glycolysis,
+          file = "data_processed/common_fc_glycolysis.csv",
+          row.names = FALSE)
+
+write.csv(common_fc_population,
+          file = "data_processed/common_fc_population.csv",
+          row.names = FALSE)
